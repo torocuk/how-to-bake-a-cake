@@ -28,42 +28,50 @@ object AlarmScheduler {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
     }
 
-    /** Schedules the daily alarm from saved preferences. */
-    fun scheduleFromPrefs(context: Context): Long? {
+    /**
+     * Schedules the daily alarm from saved preferences.
+     * Returns true if it was scheduled or there is nothing to schedule (alarm off),
+     * false if the alarm is on but could not be scheduled (exact alarms not permitted).
+     */
+    fun scheduleFromPrefs(context: Context): Boolean {
         val prefs = AlarmPrefs(context)
-        if (!prefs.enabled) return null
-        val at = nextTrigger(prefs.hour, prefs.minute)
-        scheduleAt(context, at)
-        return at
+        if (!prefs.enabled) return true
+        return scheduleAt(context, nextTrigger(prefs.hour, prefs.minute))
     }
 
     /** setAlarmClock is exact, fires in Doze, and shows the alarm icon in the status bar. */
-    fun scheduleAt(context: Context, triggerAtMillis: Long) {
-        if (!canScheduleExact(context)) return
+    fun scheduleAt(context: Context, triggerAtMillis: Long, requestCode: Int = REQUEST_ALARM): Boolean {
+        if (!canScheduleExact(context)) return false
         val am = context.getSystemService(AlarmManager::class.java)
         val showIntent = PendingIntent.getActivity(
             context, 0,
             Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE
         )
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent), firePendingIntent(context))
+        return try {
+            am.setAlarmClock(
+                AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                firePendingIntent(context, requestCode)
+            )
+            true
+        } catch (e: SecurityException) {
+            false
+        }
     }
 
     /** Snooze uses its own request code so it does not replace tomorrow's daily alarm. */
-    fun scheduleSnooze(context: Context, minutes: Int) {
-        if (!canScheduleExact(context)) return
-        val at = System.currentTimeMillis() + minutes * 60_000L
+    fun scheduleSnooze(context: Context, minutes: Int): Boolean =
+        scheduleAt(context, System.currentTimeMillis() + minutes * 60_000L, REQUEST_SNOOZE)
+
+    fun cancelSnooze(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java)
-        val showIntent = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(at, showIntent), firePendingIntent(context, REQUEST_SNOOZE))
+        am.cancel(firePendingIntent(context, REQUEST_SNOOZE))
     }
 
     fun cancel(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java)
         am.cancel(firePendingIntent(context))
-        am.cancel(firePendingIntent(context, REQUEST_SNOOZE))
+        cancelSnooze(context)
     }
 
     private fun firePendingIntent(context: Context, requestCode: Int = REQUEST_ALARM): PendingIntent =

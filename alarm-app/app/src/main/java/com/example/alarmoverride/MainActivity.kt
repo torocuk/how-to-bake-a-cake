@@ -2,6 +2,7 @@ package com.example.alarmoverride
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -90,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         val hasDnd = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
         btnDnd.text = getString(if (hasDnd) R.string.dnd_granted else R.string.dnd_grant)
         btnDnd.isEnabled = !hasDnd
+        VolumeRestorer.restoreLeftovers(this)
         refreshStatus()
     }
 
@@ -97,9 +99,7 @@ class MainActivity : AppCompatActivity() {
         if (!AlarmScheduler.canScheduleExact(this)) {
             // Android 12/12L: user has to allow exact alarms for this app.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                startActivity(
-                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))
-                )
+                openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
             }
             toast(R.string.need_exact)
             return
@@ -107,16 +107,50 @@ class MainActivity : AppCompatActivity() {
         prefs.hour = timePicker.hour
         prefs.minute = timePicker.minute
         prefs.enabled = true
-        AlarmScheduler.scheduleFromPrefs(this)
+        // A pending snooze from an older alarm must not fire in addition to the new one.
+        AlarmScheduler.cancelSnooze(this)
+        if (AlarmScheduler.scheduleFromPrefs(this)) {
+            toast(R.string.alarm_set)
+        } else {
+            prefs.enabled = false
+            toast(R.string.alarm_set_failed)
+        }
         refreshStatus()
-        toast(R.string.alarm_set)
+
+        if (!canUseFullScreenIntent()) {
+            toast(R.string.need_fullscreen)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                openSettings(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+            }
+        }
     }
 
     private fun cancelAlarm() {
         prefs.enabled = false
         AlarmScheduler.cancel(this)
+        if (AlarmService.isRinging) {
+            startService(Intent(this, AlarmService::class.java).setAction(AlarmService.ACTION_STOP))
+        }
         refreshStatus()
     }
+
+    private fun openSettings(action: String) {
+        try {
+            startActivity(Intent(action, Uri.parse("package:$packageName")))
+        } catch (e: ActivityNotFoundException) {
+            // Settings screen not available on this device; the toast explains what to do.
+        }
+    }
+
+    /** Android 14+ can revoke the full-screen intent permission; below that it is always granted. */
+    private fun canUseFullScreenIntent(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+
+    private fun notificationsDenied(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
 
     private fun testAlarm() {
         ContextCompat.startForegroundService(
@@ -125,13 +159,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
-        status.text = if (prefs.enabled) {
-            val next = AlarmScheduler.nextTrigger(prefs.hour, prefs.minute)
-            val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            getString(R.string.status_on, fmt.format(Date(next)))
-        } else {
-            getString(R.string.status_off)
-        }
+        val text = StringBuilder(
+            if (prefs.enabled) {
+                val next = AlarmScheduler.nextTrigger(prefs.hour, prefs.minute)
+                val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                getString(R.string.status_on, fmt.format(Date(next)))
+            } else {
+                getString(R.string.status_off)
+            }
+        )
+        if (notificationsDenied()) text.append("\n").append(getString(R.string.warn_notifications))
+        if (!canUseFullScreenIntent()) text.append("\n").append(getString(R.string.warn_fullscreen))
+        status.text = text
     }
 
     private fun updateVolumeLabel() {

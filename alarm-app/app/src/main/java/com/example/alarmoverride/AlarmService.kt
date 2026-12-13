@@ -13,6 +13,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -61,9 +63,11 @@ class AlarmService : Service() {
     private var vibrator: Vibrator? = null
     private var focusRequest: AudioFocusRequest? = null
 
-    // What to restore afterwards
-    private var savedAlarmVolume: Int? = null
-    private var savedInterruptionFilter: Int? = null
+    private var tone: ToneGenerator? = null
+    private var soundCandidates: List<Uri> = emptyList()
+    private var candidateIndex = 0
+
+    // What to restore afterwards is persisted in AlarmPrefs (survives a process kill).
     private var targetVolume = 0
 
     private val enforcer = object : Runnable {
@@ -78,6 +82,19 @@ class AlarmService : Service() {
 
     private val autoStop = Runnable { stopAlarm() }
 
+    /** Last-resort sound: a beep repeated every 1.5 s on the alarm stream. */
+    private val toneRepeater = object : Runnable {
+        override fun run() {
+            if (!isRinging) return
+            try {
+                tone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1000)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Fallback tone failed", e)
+            }
+            handler.postDelayed(this, 1500L)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         audio = getSystemService(AudioManager::class.java)
@@ -91,7 +108,9 @@ class AlarmService : Service() {
         when (intent?.action) {
             ACTION_STOP -> stopAlarm()
             ACTION_SNOOZE -> {
-                AlarmScheduler.scheduleSnooze(this, AlarmPrefs(this).snoozeMinutes)
+                if (isRinging) {
+                    AlarmScheduler.scheduleSnooze(this, AlarmPrefs(this).snoozeMinutes)
+                }
                 stopAlarm()
             }
             else -> startAlarm()
@@ -111,7 +130,12 @@ class AlarmService : Service() {
         isRinging = true
 
         val prefs = AlarmPrefs(this)
-        overrideDoNotDisturb(prefs.overrideDnd)
+        // If a previous alarm died without restoring, the current volume / DND is our own forced
+        // value, not the user's. Keep the persisted originals instead of saving the forced ones.
+        if (!prefs.restorePending) {
+            prefs.beginRestoreState(audio.getStreamVolume(AudioManager.STREAM_ALARM))
+        }
+        overrideDoNotDisturb(prefs)
         overrideVolume(prefs.volumePercent)
         requestFocus()
         startSound()
@@ -134,7 +158,6 @@ class AlarmService : Service() {
     private fun overrideVolume(percent: Int) {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
         targetVolume = (max * percent / 100.0).toInt().coerceIn(1, max)
-        savedAlarmVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
         setAlarmVolume(targetVolume)
     }
 
@@ -147,12 +170,17 @@ class AlarmService : Service() {
         }
     }
 
-    private fun overrideDoNotDisturb(enabled: Boolean) {
-        if (!enabled || !notifications.isNotificationPolicyAccessGranted) return
-        val current = notifications.currentInterruptionFilter
-        if (current != NotificationManager.INTERRUPTION_FILTER_ALL) {
-            savedInterruptionFilter = current
+    /** Only total silence (INTERRUPTION_FILTER_NONE) blocks alarms; other modes already let them through. */
+    private fun overrideDoNotDisturb(prefs: AlarmPrefs) {
+        if (!prefs.overrideDnd || !notifications.isNotificationPolicyAccessGranted) return
+        if (notifications.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_NONE) return
+        if (prefs.originalInterruptionFilter == AlarmPrefs.NOT_SAVED) {
+            prefs.originalInterruptionFilter = NotificationManager.INTERRUPTION_FILTER_NONE
+        }
+        try {
             notifications.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Not allowed to change interruption filter", e)
         }
     }
 
@@ -165,23 +193,71 @@ class AlarmService : Service() {
     }
 
     private fun startSound() {
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        player = MediaPlayer().apply {
-            // USAGE_ALARM routes the sound through the alarm stream (the one we just maxed out)
-            // and plays through the speaker even when headphones are plugged in on most phones.
-            setAudioAttributes(alarmAttributes())
-            setWakeMode(this@AlarmService, PowerManager.PARTIAL_WAKE_LOCK)
-            isLooping = true
+        soundCandidates = listOf(
+            RingtoneManager.TYPE_ALARM,
+            RingtoneManager.TYPE_RINGTONE,
+            RingtoneManager.TYPE_NOTIFICATION
+        ).mapNotNull { RingtoneManager.getDefaultUri(it) }.distinct()
+        candidateIndex = 0
+        playNextCandidate()
+    }
+
+    /** Tries the next sound URI; when none is left, falls back to a generated beep. */
+    private fun playNextCandidate() {
+        releasePlayer()
+        if (!isRinging) return
+        while (candidateIndex < soundCandidates.size) {
+            val uri = soundCandidates[candidateIndex++]
+            val mp = MediaPlayer()
             try {
-                setDataSource(this@AlarmService, uri)
-                prepare()
-                start()
+                // USAGE_ALARM routes the sound through the alarm stream (the one we just maxed out)
+                // and plays through the speaker even when headphones are plugged in on most phones.
+                mp.setAudioAttributes(alarmAttributes())
+                mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
+                mp.isLooping = true
+                mp.setOnPreparedListener { prepared ->
+                    if (player === prepared && isRinging) prepared.start()
+                }
+                mp.setOnErrorListener { failed, what, extra ->
+                    Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
+                    if (player === failed) handler.post { playNextCandidate() }
+                    true
+                }
+                mp.setDataSource(this, uri)
+                player = mp
+                mp.prepareAsync()
+                return
             } catch (e: Exception) {
-                Log.e(TAG, "Could not play alarm sound", e)
+                Log.e(TAG, "Could not play $uri", e)
+                player = null
+                mp.release()
             }
         }
+        startFallbackTone()
+    }
+
+    private fun startFallbackTone() {
+        Log.w(TAG, "No usable alarm sound; using generated tone")
+        try {
+            tone = ToneGenerator(AudioManager.STREAM_ALARM, ToneGenerator.MAX_VOLUME)
+            handler.post(toneRepeater)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Could not create fallback tone", e)
+            tone = null
+        }
+    }
+
+    private fun releasePlayer() {
+        val p = player ?: return
+        player = null
+        try { p.stop() } catch (e: IllegalStateException) { /* not started */ }
+        p.release()
+    }
+
+    private fun releaseTone() {
+        handler.removeCallbacks(toneRepeater)
+        tone?.release()
+        tone = null
     }
 
     private fun startVibration() {
@@ -193,15 +269,8 @@ class AlarmService : Service() {
         }
         vibrator = v
         val pattern = longArrayOf(0, 800, 600)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            v.vibrate(
-                VibrationEffect.createWaveform(pattern, 0),
-                android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_ALARM)
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            v.vibrate(VibrationEffect.createWaveform(pattern, 0), alarmAttributes())
-        }
+        @Suppress("DEPRECATION")
+        v.vibrate(VibrationEffect.createWaveform(pattern, 0), alarmAttributes())
     }
 
     private fun alarmAttributes(): AudioAttributes = AudioAttributes.Builder()
@@ -214,42 +283,41 @@ class AlarmService : Service() {
     private fun stopAlarm() {
         if (isRinging) {
             isRinging = false
-            handler.removeCallbacks(enforcer)
-            handler.removeCallbacks(autoStop)
-
-            player?.run { try { stop() } catch (_: IllegalStateException) {}; release() }
-            player = null
-            vibrator?.cancel()
-            vibrator = null
-            focusRequest?.let { audio.abandonAudioFocusRequest(it) }
-            focusRequest = null
-
+            releaseResources()
             restoreSettings()
+        } else {
+            VolumeRestorer.restoreLeftovers(this)
         }
         onFinished?.invoke()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    private fun releaseResources() {
+        handler.removeCallbacks(enforcer)
+        handler.removeCallbacks(autoStop)
+        releasePlayer()
+        releaseTone()
+        vibrator?.cancel()
+        vibrator = null
+        focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+        focusRequest = null
+    }
+
     private fun restoreSettings() {
-        savedAlarmVolume?.let { setAlarmVolume(it) }
-        savedAlarmVolume = null
-        savedInterruptionFilter?.let {
-            if (notifications.isNotificationPolicyAccessGranted) notifications.setInterruptionFilter(it)
-        }
-        savedInterruptionFilter = null
+        VolumeRestorer.restoreNow(this)
     }
 
     override fun onDestroy() {
         // If the system kills us mid-ring, still give the user their volume back.
         if (isRinging) {
             isRinging = false
-            handler.removeCallbacksAndMessages(null)
-            player?.release()
-            vibrator?.cancel()
-            focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+            releaseResources()
             restoreSettings()
         }
+        handler.removeCallbacksAndMessages(null)
+        // Close the ring screen even when we were killed rather than stopped.
+        onFinished?.invoke()
         super.onDestroy()
     }
 

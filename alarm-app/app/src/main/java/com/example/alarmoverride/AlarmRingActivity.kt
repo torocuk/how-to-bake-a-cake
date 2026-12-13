@@ -1,6 +1,5 @@
 package com.example.alarmoverride
 
-import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +15,8 @@ import java.util.Date
 /** Full-screen ringing screen, shown over the lock screen. */
 class AlarmRingActivity : AppCompatActivity() {
 
+    private val finishCallback: () -> Unit = { runOnUiThread { finish() } }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Android 8.1+ uses showWhenLocked / turnScreenOn from the manifest; 8.0 needs window flags.
@@ -29,11 +30,13 @@ class AlarmRingActivity : AppCompatActivity() {
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        getSystemService(KeyguardManager::class.java).requestDismissKeyguard(this, null)
         setContentView(R.layout.activity_ring)
 
         findViewById<TextView>(R.id.ringTime).text =
             DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+
+        findViewById<Button>(R.id.btnSnooze).text =
+            getString(R.string.snooze_format, AlarmPrefs(this).snoozeMinutes)
 
         findViewById<Button>(R.id.btnStop).setOnClickListener { send(AlarmService.ACTION_STOP) }
         findViewById<Button>(R.id.btnSnooze).setOnClickListener { send(AlarmService.ACTION_SNOOZE) }
@@ -43,7 +46,7 @@ class AlarmRingActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {}
         })
 
-        AlarmService.onFinished = { runOnUiThread { finish() } }
+        AlarmService.onFinished = finishCallback
         if (!AlarmService.isRinging) finish()
     }
 
@@ -58,7 +61,7 @@ class AlarmRingActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        AlarmService.onFinished = null
+        if (AlarmService.onFinished === finishCallback) AlarmService.onFinished = null
         super.onDestroy()
     }
 }

@@ -5,13 +5,13 @@
     <string name="ringing_text">Volume dipaksa naik sampai alarm dimatikan</string>
     <string name="stop">Matikan</string>
     <string name="snooze">Tunda</string>
-    <string name="snooze_5">Tunda 5 menit</string>
+    <string name="snooze_format">Tunda %1$d menit</string>
     <string name="set_alarm">Pasang alarm</string>
     <string name="cancel_alarm">Batalkan</string>
     <string name="test_alarm">Tes alarm sekarang</string>
     <string name="volume_label">Volume alarm saat berbunyi: %1$d%%</string>
     <string name="lock_volume">Kunci volume (tombol volume tidak bisa mengecilkan)</string>
-    <string name="override_dnd">Matikan Jangan Ganggu (DND) sementara saat alarm berbunyi</string>
+    <string name="override_dnd">Tembus mode Jangan Ganggu total (senyap total) saat alarm berbunyi</string>
     <string name="vibrate">Getar</string>
     <string name="dnd_grant">Beri izin akses Jangan Ganggu</string>
     <string name="dnd_granted">Izin Jangan Ganggu sudah diberikan ✓</string>
@@ -20,4 +20,11 @@
     <string name="alarm_set">Alarm dipasang</string>
     <string name="need_exact">Izinkan \"Alarm &amp; pengingat\" untuk aplikasi ini, lalu tekan Pasang lagi</string>
     <string name="need_notifications">Tanpa izin notifikasi, layar alarm mungkin tidak muncul</string>
+    <string name="alarm_set_failed">Gagal memasang alarm. Periksa izin \"Alarm &amp; pengingat\" lalu coba lagi</string>
+    <string name="need_fullscreen">Izinkan \"Notifikasi layar penuh\" agar layar alarm muncul saat HP terkunci</string>
+    <string name="warn_notifications">Peringatan: izin notifikasi ditolak, layar alarm mungkin tidak muncul</string>
+    <string name="warn_fullscreen">Peringatan: izin notifikasi layar penuh belum diberikan</string>
+    <string name="warning_channel_name">Peringatan alarm</string>
+    <string name="warning_title">Alarm belum terpasang</string>
+    <string name="warning_text">Izin \"Alarm &amp; pengingat\" dicabut. Buka aplikasi untuk memasang ulang alarm.</string>
 </resources>

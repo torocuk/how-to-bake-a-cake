@@ -6,10 +6,11 @@ Aplikasi alarm Android yang **otomatis menaikkan volume** saat alarm berbunyi, l
 
 - **Override volume otomatis**: saat alarm berbunyi, volume alarm disimpan lalu dinaikkan ke target (10–100 %, default 100 %).
 - **Kunci volume**: kalau ada yang menekan tombol volume turun, volume langsung dinaikkan lagi (dicek tiap 300 ms). Tombol volume juga diabaikan di layar alarm.
-- **Tembus mode Jangan Ganggu (DND)**: kalau izin DND diberikan, DND dimatikan sementara selama alarm berbunyi, lalu dinyalakan lagi.
+- **Tembus mode Jangan Ganggu total (DND)**: kalau izin DND diberikan dan mode saat ini *senyap total*, DND dimatikan sementara selama alarm berbunyi, lalu dikembalikan (hanya jika mode tidak diubah pengguna selama itu). Mode lain (prioritas / hanya alarm) sudah mengizinkan alarm.
 - **Tetap bunyi di mode senyap/getar**: suara diputar di stream *alarm* (`USAGE_ALARM`), bukan stream dering.
-- **Volume dikembalikan** setelah alarm dimatikan, ditunda, berhenti sendiri setelah 10 menit, atau kalau service dimatikan sistem.
-- Layar alarm penuh di atas lockscreen, tombol Matikan / Tunda 5 menit, getar, alarm harian, dan alarm dipasang ulang setelah HP restart.
+- **Volume dikembalikan** setelah alarm dimatikan, ditunda, berhenti sendiri setelah 10 menit, atau kalau service dimatikan sistem. Volume & mode DND asli disimpan permanen, jadi kalau aplikasi crash saat alarm berbunyi, sisa pengaturan dipulihkan saat aplikasi dibuka lagi atau HP restart.
+- **Suara cadangan**: mencoba nada alarm, lalu nada dering, lalu nada notifikasi; kalau semuanya gagal, memutar bunyi bip berulang lewat stream alarm.
+- Layar alarm penuh di atas lockscreen, tombol Matikan / Tunda (lama tunda dari pengaturan), getar, alarm harian, dan alarm dipasang ulang setelah HP restart, update aplikasi, serta perubahan jam atau zona waktu. Kalau izin "Alarm & pengingat" dicabut, muncul notifikasi peringatan. Di Android 14+ aplikasi juga meminta izin notifikasi layar penuh.
 
 ## Cara build
 
@@ -36,7 +37,8 @@ Atau buka folder `alarm-app` di Android Studio lalu tekan Run.
 |---|---|
 | `AlarmService.kt` | Inti aplikasi: simpan volume, paksa volume naik, kunci volume, putar suara, kembalikan volume |
 | `AlarmScheduler.kt` | Menjadwalkan alarm dengan `AlarmManager.setAlarmClock` (tepat waktu, jalan saat Doze) |
-| `Receivers.kt` | `AlarmReceiver` (alarm berbunyi, jadwalkan besok) dan `BootReceiver` (pasang ulang setelah restart) |
+| `Receivers.kt` | `AlarmReceiver` (alarm berbunyi, jadwalkan besok) dan `BootReceiver` (pasang ulang setelah restart, update, ganti jam / zona waktu) |
+| `VolumeRestorer.kt` | Memulihkan volume / DND yang tersisa setelah crash |
 | `MainActivity.kt` | Layar pengaturan: jam, volume target, kunci volume, DND, getar |
 | `AlarmRingActivity.kt` | Layar penuh saat alarm berbunyi |
 | `AlarmPrefs.kt` | Menyimpan pengaturan |
